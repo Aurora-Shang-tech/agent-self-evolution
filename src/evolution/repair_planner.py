@@ -596,3 +596,13 @@ def plan_repairs(
             )
         ),
     )
+
+
+def apply_repair_plan(
+    memory: list[MemoryItem],
+    plan: RepairPlan,
+) -> list[MemoryItem]:
+    if not isinstance(plan, RepairPlan):
+        raise TypeError("Expected a RepairPlan")
+
+    return _execute_operations(memory, plan.operations)

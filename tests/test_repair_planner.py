@@ -5,6 +5,7 @@ from src.evolution.repair_planner import (
     ClusterOperation,
     FailureAttribution,
     RepairPlan,
+    apply_repair_plan,
     attribute_failures,
     plan_repairs,
 )
@@ -261,6 +262,76 @@ class RepairPlanningTests(unittest.TestCase):
             if op.cluster_id is not None
         ]
         self.assertEqual(len(cluster_ops), 1)
+
+
+class ApplyRepairPlanTests(unittest.TestCase):
+    def test_apply_remove_plan(self):
+        plan = make_plan([removal_event(0, "base_0000")])
+
+        updated = apply_repair_plan(memory(), plan)
+
+        self.assertEqual(
+            [item.id for item in updated],
+            ["base_0002"],
+        )
+
+    def test_apply_replace_plan(self):
+        lesson = "To cool an object in ALFWorld, use the fridge."
+        plan = make_plan([
+            edit_event(0, "base_0000", lesson),
+        ])
+
+        updated = apply_repair_plan(memory(), plan)
+
+        self.assertEqual(len(updated), 2)
+        self.assertEqual(
+            {item.id for item in updated},
+            {"base_0002", "evo_repair_e000_c000"},
+        )
+        self.assertEqual(
+            next(
+                item.lesson
+                for item in updated
+                if item.id == "evo_repair_e000_c000"
+            ),
+            lesson,
+        )
+
+    def test_apply_plain_add(self):
+        lesson = "Check the exact object type before acting."
+        plan = make_plan([
+            add_event(0, lesson, "find a cup."),
+        ])
+
+        updated = apply_repair_plan(memory(), plan)
+
+        self.assertEqual(len(updated), 4)
+        self.assertEqual(
+            updated[-1].id,
+            "evo_repair_e000_add",
+        )
+        self.assertEqual(updated[-1].lesson, lesson)
+
+    def test_apply_unknown_operation_rejected(self):
+        plan = RepairPlan(
+            round_id=1,
+            parent_version="v000",
+            parent_memory_sha256="a" * 64,
+            operations=(
+                ClusterOperation(
+                    cluster_id=None,
+                    operation="UNKNOWN",
+                    member_ids=(),
+                    new_lesson=None,
+                    source_task=None,
+                    evidence_event_ids=("e000",),
+                    reason="test",
+                ),
+            ),
+        )
+
+        with self.assertRaisesRegex(ValueError, "Unknown operation"):
+            apply_repair_plan(memory(), plan)
 
 
 if __name__ == "__main__":

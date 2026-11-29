@@ -157,6 +157,21 @@ class MemoryClusterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "members missing"):
             apply_cluster_removal([], cluster)
 
+    def test_replace_empty_normalized_lesson_rejected(self):
+        memory = [
+            item("a", COOL_A, "put a cool mug in shelf."),
+        ]
+        cluster = cluster_memories(memory)[0]
+
+        with self.assertRaisesRegex(ValueError, "normalizes to empty"):
+            apply_cluster_replacement(
+                memory,
+                cluster,
+                new_lesson="使用冰箱",
+                source_task="put a cool mug in shelf.",
+                event_id="e000",
+            )
+
     def test_fingerprint_is_stable(self):
         memory = [
             item("a", COOL_A, "put a cool mug in shelf."),

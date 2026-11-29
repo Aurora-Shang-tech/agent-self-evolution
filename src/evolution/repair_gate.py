@@ -69,7 +69,10 @@ def _validate_policy(
     if not 0.0 <= max_regression_ratio <= 1.0:
         raise ValueError("Invalid max_regression_ratio")
 
-    if max_step_penalty < 0:
+    if (
+        not isinstance(max_step_penalty, (int, float))
+        or max_step_penalty < 0
+    ):
         raise ValueError("Invalid max_step_penalty")
 
 

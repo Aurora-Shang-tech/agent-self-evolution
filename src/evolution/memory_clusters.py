@@ -26,10 +26,6 @@ def normalize_lesson(text: str) -> str:
     return " ".join(value.split())
 
 
-def _tokens(text: str) -> set[str]:
-    return set(normalize_lesson(text).split())
-
-
 def _jaccard(left: set[str], right: set[str]) -> float:
     if not left or not right:
         return 0.0
@@ -156,8 +152,14 @@ def apply_cluster_replacement(
     if not isinstance(source_task, str) or not source_task.strip():
         raise ValueError("Replacement source task is empty")
 
-    remaining = apply_cluster_removal(memory, cluster)
     normalized = normalize_lesson(new_lesson)
+
+    if not normalized:
+        raise ValueError(
+            "Replacement lesson normalizes to empty"
+        )
+
+    remaining = apply_cluster_removal(memory, cluster)
 
     if any(
         normalize_lesson(item.lesson) == normalized

@@ -100,6 +100,13 @@ class RepairGateTests(unittest.TestCase):
         self.assertAlmostEqual(mcnemar_exact(5, 0), 0.0625)
         self.assertAlmostEqual(mcnemar_exact(4, 0), 0.125)
 
+    def test_non_numeric_step_penalty_rejected(self):
+        base = rows([False, True])
+        cand = rows([True, True])
+
+        with self.assertRaises(ValueError):
+            repair_gate(base, cand, max_step_penalty="two")
+
     def test_misaligned_game_ids_rejected(self):
         base = rows([False, True])
         cand = rows([True, True])

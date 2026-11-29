@@ -1,5 +1,6 @@
 import unittest
 
+from scripts.memory.run_evolution import memory_hash
 from src.core.trajectory import Trajectory
 from src.evolution.repair_planner import (
     ClusterOperation,
@@ -263,6 +264,56 @@ class RepairPlanningTests(unittest.TestCase):
         ]
         self.assertEqual(len(cluster_ops), 1)
 
+    def test_duplicate_replacement_downgraded_to_remove(self):
+        lesson = "Use the correct receptacle for the transformation."
+        plan = make_plan([
+            edit_event(0, "base_0000", lesson),
+            edit_event(1, "base_0002", lesson),
+        ])
+
+        replace_ops = [
+            op for op in plan.operations
+            if op.operation == "REPLACE_CLUSTER"
+        ]
+        remove_ops = [
+            op for op in plan.operations
+            if op.operation == "REMOVE_CLUSTER"
+        ]
+
+        self.assertEqual(len(replace_ops), 1)
+        self.assertEqual(len(remove_ops), 1)
+        self.assertEqual(
+            remove_ops[0].reason,
+            "duplicate_replacement_downgraded_to_remove",
+        )
+        self.assertIsNone(remove_ops[0].new_lesson)
+
+        updated = apply_repair_plan(memory(), plan)
+
+        self.assertEqual(
+            [item.id for item in updated],
+            ["evo_repair_r01_e000_c000_00"],
+        )
+
+    def test_empty_normalized_add_is_skipped(self):
+        plan = make_plan([
+            add_event(0, "使用冰箱", "find a cup."),
+        ])
+
+        self.assertEqual(plan.operations, ())
+
+    def test_empty_normalized_edit_downgraded_to_remove(self):
+        plan = make_plan([
+            edit_event(0, "base_0000", "使用冰箱"),
+        ])
+
+        operation = plan.operations[0]
+        self.assertEqual(operation.operation, "REMOVE_CLUSTER")
+        self.assertEqual(
+            operation.reason,
+            "empty_replacement_downgraded_to_remove",
+        )
+
 
 class ApplyRepairPlanTests(unittest.TestCase):
     def test_apply_remove_plan(self):
@@ -286,13 +337,13 @@ class ApplyRepairPlanTests(unittest.TestCase):
         self.assertEqual(len(updated), 2)
         self.assertEqual(
             {item.id for item in updated},
-            {"base_0002", "evo_repair_e000_c000"},
+            {"base_0002", "evo_repair_r01_e000_c000_00"},
         )
         self.assertEqual(
             next(
                 item.lesson
                 for item in updated
-                if item.id == "evo_repair_e000_c000"
+                if item.id == "evo_repair_r01_e000_c000_00"
             ),
             lesson,
         )
@@ -308,7 +359,7 @@ class ApplyRepairPlanTests(unittest.TestCase):
         self.assertEqual(len(updated), 4)
         self.assertEqual(
             updated[-1].id,
-            "evo_repair_e000_add",
+            "evo_repair_r01_e000_add_00",
         )
         self.assertEqual(updated[-1].lesson, lesson)
 
@@ -316,7 +367,7 @@ class ApplyRepairPlanTests(unittest.TestCase):
         plan = RepairPlan(
             round_id=1,
             parent_version="v000",
-            parent_memory_sha256="a" * 64,
+            parent_memory_sha256=memory_hash(memory()),
             operations=(
                 ClusterOperation(
                     cluster_id=None,
@@ -332,6 +383,65 @@ class ApplyRepairPlanTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "Unknown operation"):
             apply_repair_plan(memory(), plan)
+
+    def test_apply_stale_plan_rejected(self):
+        plan = make_plan([removal_event(0, "base_0000")])
+
+        with self.assertRaisesRegex(ValueError, "Stale repair plan"):
+            apply_repair_plan(memory()[:-1], plan)
+
+    def test_apply_empty_normalized_lesson_rejected(self):
+        plan = RepairPlan(
+            round_id=1,
+            parent_version="v000",
+            parent_memory_sha256=memory_hash(memory()),
+            operations=(
+                ClusterOperation(
+                    cluster_id=None,
+                    operation="ADD",
+                    member_ids=(),
+                    new_lesson="使用冰箱",
+                    source_task="find a cup.",
+                    evidence_event_ids=("e000",),
+                    reason="test",
+                ),
+            ),
+        )
+
+        with self.assertRaisesRegex(
+            ValueError,
+            "normalizes to empty",
+        ):
+            apply_repair_plan(memory(), plan)
+
+    def test_apply_two_adds_same_episode_get_distinct_ids(self):
+        plan = make_plan([
+            add_event(
+                0,
+                "Always confirm the receptacle before placing.",
+                "find a cup.",
+            ),
+            add_event(
+                0,
+                "Check the exact object type before acting.",
+                "find a cup.",
+            ),
+        ])
+
+        updated = apply_repair_plan(memory(), plan)
+
+        new_ids = [
+            item.id
+            for item in updated
+            if item.id.startswith("evo_repair_")
+        ]
+        self.assertEqual(
+            set(new_ids),
+            {
+                "evo_repair_r01_e000_add_00",
+                "evo_repair_r01_e000_add_01",
+            },
+        )
 
 
 if __name__ == "__main__":

@@ -1,7 +1,6 @@
 """Failure attribution and cluster-level repair planning."""
 
-import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from scripts.memory.run_evolution import memory_hash
 from src.core.trajectory import Trajectory
@@ -217,11 +216,19 @@ def _operation_priority(
 
 def _execute_operations(
     memory: list[MemoryItem],
-    operations: tuple[ClusterOperation, ...],
+    operations: tuple[tuple[int, ClusterOperation], ...],
+    *,
+    round_id: int,
 ) -> list[MemoryItem]:
     updated = list(memory)
 
-    for operation in operations:
+    for operation_index, operation in operations:
+        if (
+            operation.new_lesson is not None
+            and not normalize_lesson(operation.new_lesson)
+        ):
+            raise ValueError("Lesson normalizes to empty")
+
         if operation.operation == "REMOVE_CLUSTER":
             member_ids = set(operation.member_ids)
             missing = member_ids - {
@@ -263,8 +270,9 @@ def _execute_operations(
             ]
 
             new_id = (
-                f"evo_repair_{operation.evidence_event_ids[0]}"
-                f"_{operation.cluster_id}"
+                f"evo_repair_r{round_id:02d}_"
+                f"{operation.evidence_event_ids[0]}"
+                f"_{operation.cluster_id}_{operation_index:02d}"
             )
             normalized = normalize_lesson(
                 operation.new_lesson
@@ -297,7 +305,9 @@ def _execute_operations(
                 raise ValueError("Invalid ADD operation")
 
             new_id = (
-                f"evo_repair_{operation.evidence_event_ids[0]}_add"
+                f"evo_repair_r{round_id:02d}_"
+                f"{operation.evidence_event_ids[0]}"
+                f"_add_{operation_index:02d}"
             )
             normalized = normalize_lesson(
                 operation.new_lesson
@@ -391,6 +401,18 @@ def plan_repairs(
         reason: str,
     ) -> ClusterOperation:
         normalized = normalize_lesson(lesson)
+
+        if not normalized:
+            return ClusterOperation(
+                cluster_id=cluster.cluster_id,
+                operation="REMOVE_CLUSTER",
+                member_ids=cluster.member_ids,
+                new_lesson=None,
+                source_task=None,
+                evidence_event_ids=(evidence_id,),
+                reason="empty_replacement_downgraded_to_remove",
+            )
+
         outside = [
             item for item in parent_memory
             if item.id not in set(cluster.member_ids)
@@ -520,7 +542,7 @@ def plan_repairs(
             else:
                 key = normalize_lesson(lesson)
 
-                if key not in plain_adds:
+                if key and key not in plain_adds:
                     plain_adds[key] = ClusterOperation(
                         cluster_id=None,
                         operation="ADD",
@@ -556,7 +578,7 @@ def plan_repairs(
             reason="high_failure_attribution",
         )
 
-    ordered_cluster_operations = sorted(
+    sorted_cluster_operations = sorted(
         cluster_operations.values(),
         key=lambda operation: (
             -failure_counts.get(
@@ -565,7 +587,38 @@ def plan_repairs(
             ),
             operation.cluster_id or "",
         ),
-    )[:max_cluster_operations]
+    )
+
+    deduped_cluster_operations = []
+    replacement_lessons = set()
+
+    for operation in sorted_cluster_operations:
+        if (
+            operation.operation != "REPLACE_CLUSTER"
+            or operation.new_lesson is None
+        ):
+            deduped_cluster_operations.append(operation)
+            continue
+
+        key = normalize_lesson(operation.new_lesson)
+
+        if key in replacement_lessons:
+            deduped_cluster_operations.append(
+                replace(
+                    operation,
+                    operation="REMOVE_CLUSTER",
+                    new_lesson=None,
+                    source_task=None,
+                    reason="duplicate_replacement_downgraded_to_remove",
+                )
+            )
+        else:
+            replacement_lessons.add(key)
+            deduped_cluster_operations.append(operation)
+
+    ordered_cluster_operations = deduped_cluster_operations[
+        :max_cluster_operations
+    ]
 
     replacement_keys = {
         normalize_lesson(operation.new_lesson)
@@ -605,4 +658,11 @@ def apply_repair_plan(
     if not isinstance(plan, RepairPlan):
         raise TypeError("Expected a RepairPlan")
 
-    return _execute_operations(memory, plan.operations)
+    if plan.parent_memory_sha256 != memory_hash(memory):
+        raise ValueError("Stale repair plan")
+
+    return _execute_operations(
+        memory,
+        tuple(enumerate(plan.operations)),
+        round_id=plan.round_id,
+    )

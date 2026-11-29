@@ -2,8 +2,11 @@ import unittest
 
 from src.core.trajectory import Trajectory
 from src.evolution.repair_planner import (
+    ClusterOperation,
     FailureAttribution,
+    RepairPlan,
     attribute_failures,
+    plan_repairs,
 )
 from src.memory.updater import MemoryItem
 
@@ -100,6 +103,164 @@ class FailureAttributionTests(unittest.TestCase):
                 )],
                 top_k=1,
             )
+
+
+def removal_event(index, target_id):
+    return {
+        "episode_index": index,
+        "candidate": None,
+        "proposal": {
+            "operation": "REMOVE",
+            "target_id": target_id,
+            "new_lesson": "",
+            "evidence_refs": ["baseline:critical"],
+        },
+    }
+
+
+def edit_event(index, target_id, lesson):
+    return {
+        "episode_index": index,
+        "candidate": {
+            "lesson": lesson,
+            "source_task": "put a cool mug in shelf.",
+        },
+        "proposal": {
+            "operation": "EDIT",
+            "target_id": target_id,
+            "new_lesson": lesson,
+            "evidence_refs": ["baseline:critical"],
+        },
+    }
+
+
+def add_event(index, lesson, source_task):
+    return {
+        "episode_index": index,
+        "candidate": {
+            "lesson": lesson,
+            "source_task": source_task,
+        },
+        "proposal": {
+            "operation": "ADD",
+            "target_id": None,
+            "new_lesson": lesson,
+            "evidence_refs": ["baseline:critical"],
+        },
+    }
+
+
+def make_plan(events, failed_episodes=None, **kwargs):
+    return plan_repairs(
+        parent_memory=memory(),
+        failed_episodes=failed_episodes or [],
+        failure_events=events,
+        top_k=1,
+        round_id=1,
+        parent_version="v000",
+        **kwargs,
+    )
+
+
+class RepairPlanningTests(unittest.TestCase):
+    def test_remove_proposal_upgrades_to_cluster(self):
+        plan = make_plan([removal_event(0, "base_0000")])
+
+        self.assertEqual(len(plan.operations), 1)
+        operation = plan.operations[0]
+        self.assertEqual(
+            operation.operation,
+            "REMOVE_CLUSTER",
+        )
+        self.assertEqual(
+            set(operation.member_ids),
+            {"base_0000", "base_0001"},
+        )
+
+    def test_edit_proposal_upgrades_to_cluster_replace(self):
+        lesson = "To cool an object in ALFWorld, use the fridge."
+        plan = make_plan([
+            edit_event(0, "base_0000", lesson),
+        ])
+
+        operation = plan.operations[0]
+        self.assertEqual(
+            operation.operation,
+            "REPLACE_CLUSTER",
+        )
+        self.assertEqual(operation.new_lesson, lesson)
+        self.assertEqual(
+            set(operation.member_ids),
+            {"base_0000", "base_0001"},
+        )
+
+    def test_add_matching_cluster_upgrades_to_replace(self):
+        plan = make_plan([
+            add_event(
+                0,
+                COOL_A,
+                "put a cool mug in shelf.",
+            ),
+        ])
+
+        operation = plan.operations[0]
+        self.assertEqual(
+            operation.operation,
+            "REPLACE_CLUSTER",
+        )
+        self.assertEqual(
+            set(operation.member_ids),
+            {"base_0000", "base_0001"},
+        )
+
+    def test_unrelated_add_is_plain_add(self):
+        lesson = "Check the exact object type before acting."
+        plan = make_plan([
+            add_event(0, lesson, "find a cup."),
+        ])
+
+        operation = plan.operations[0]
+        self.assertEqual(operation.operation, "ADD")
+        self.assertIsNone(operation.cluster_id)
+        self.assertEqual(operation.member_ids, ())
+        self.assertEqual(operation.new_lesson, lesson)
+
+    def test_high_attribution_creates_remove_hypothesis(self):
+        failures = [
+            (0, trace("put a cool pot in cabinet.")),
+            (1, trace("put a cool mug in shelf.")),
+            (2, trace("put a cool pot in shelf.")),
+        ]
+
+        plan = make_plan([], failed_episodes=failures)
+
+        operations = [
+            op for op in plan.operations
+            if op.operation == "REMOVE_CLUSTER"
+        ]
+        self.assertEqual(len(operations), 1)
+        self.assertEqual(operations[0].cluster_id, "c000")
+        self.assertEqual(
+            operations[0].reason,
+            "high_failure_attribution",
+        )
+
+    def test_max_cluster_operations(self):
+        events = [
+            removal_event(0, "base_0000"),
+            removal_event(1, "base_0002"),
+        ]
+
+        plan = make_plan(
+            events,
+            max_cluster_operations=1,
+        )
+
+        cluster_ops = [
+            op for op in plan.operations
+            if op.cluster_id is not None
+        ]
+        self.assertEqual(len(cluster_ops), 1)
 
 
 if __name__ == "__main__":

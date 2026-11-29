@@ -6,7 +6,7 @@
 
 系统以 ReAct Agent 为基础，实现了经验记忆自进化（Memory Evolution）、技能自进化（Skill Evolution）及统一反馈驱动的 Agent 运行框架。
 
-当前项目已完成主要工程模块及在线 Pilot 验证，但尚未通过实验确立持续自进化相对于固定能力基线的稳定性能优势。
+当前项目已完成主要工程模块、在线 Pilot、10 轮正式自进化实验及 32 条错误 Memory 纠错实验，但尚未通过实验确立持续自进化相对于固定能力基线的稳定性能优势。
 
 ## 一、项目架构
 
@@ -254,8 +254,7 @@ FailureAnalyzer 提出三个候选反事实动作，其中两个经过真实 ALF
 
 两条任务的主要动作成本集中在目标搜索阶段。
 
-_CANDIDATE_IN_PILOT`。
-但�
+两条任务均以 `NO_CANDIDATE_IN_PILOT` 结束。但两条 Review 仍完成了低效诊断与证据保存，没有生成或晋升新技能。
 
 #### Pilot 结论
 
@@ -300,7 +299,7 @@ export OPENAI_MODEL="qwen3.8-chat"
 uv run python -m unittest discover -s tests -v
 ```
 
-当前已通过 66 项单元测试，覆盖状态追踪、记忆更新、版本恢复、技能执行、反馈路由及统一 Controller 等功能。
+当前包含 118 项单元测试（33 个测试文件），覆盖状态追踪、反事实重放、记忆更新、版本恢复、技能执行、反馈路由、在线调度、持久化 LLM 预算及统一 Controller 等功能。
 
 ### 6.2 运行连续记忆自进化
 
@@ -368,8 +367,12 @@ uv run python -m scripts.verify_unified_memory --stage report
 
 ```text
 outputs/continual_32/
+outputs/continual_formal_large_v1/
+outputs/continual_formal_corrupt32_qwen38_chat/
 outputs/skill_learning_v1/
 outputs/unified_evolution_v1/
+outputs/unified_evolution_v2/
+outputs/unified_evolution_v3/
 ```
 
 `outputs/` 默认由 Git 忽略，不会随代码仓库一起上传。
@@ -396,6 +399,8 @@ outputs/unified_evolution_v1/
 - [完整实验结果](docs/experiment_results.md)
 - [技能学习实验](docs/skill_learning_results.md)
 - [统一自进化在线 Pilot](docs/unified_evolution_results.md)
+- [统一在线工作流 V3](docs/unified_online_v3_results.md)
+- [32 条错误 Memory 纠错实验](docs/corrupt32_self_repair_results.md)
 
 项目持续以真实环境反馈、可验证证据和可复现实验为基础推进。
 
@@ -484,3 +489,42 @@ V3 默认不执行新的 Review Job，也不自动晋升能力。
 详细结果参见 `docs/experiment_results.md`。
 
 <!-- FORMAL_LARGE_README_END -->
+
+<!-- CORRUPT32_REPAIR_START -->
+
+## 32 条错误 Memory 的自进化纠错实验（2026-11）
+
+从一份**完全错误**的 32 条 Memory 出发，检验系统能否通过真实环境反馈识别并修复错误经验。实验设置与正式实验一致：qwen3.8-chat、10 轮 × 72 个 Train 任务、120 个冻结验证任务、BM25 Top-3、最大 50 步、每轮最多处理 10 个失败、每个失败最多 3 个反事实动作。
+
+初始 32 条 Memory 由 6 条错误规则重复构成，例如“cool 只能放在 countertop”“clean 只能放进 drawer”“拿起物体即完成任务”。这些错误规则的多个副本会占满 BM25 Top-3，形成强污染。
+
+### 结果
+
+| 指标 | 结果 |
+|---|---:|
+| 固定污染 v000 | 86/120 (71.7%) |
+| 干净 32 条 Memory 对照 | 115/120 (95.8%) |
+| 10 轮候选版本 | 88–97/120 |
+| 最优候选 v008 | 97/120（14 改善 / 3 退化） |
+| 被接受的版本 | 0 |
+| 最终活跃版本 | v000 |
+
+10 轮决策全部为 `no_sufficient_gain`。但每个候选的验证成功数都高于 86，且平均步数下降 0.2–2.3；拒绝原因统一为退化任务数 3–9 超过协议门槛 `max_regressions=1`。
+
+### 诊断
+
+- **修复粒度不足**：32 条错误经验是 6 条错误规则的重复副本（最多 9 份）；每轮只删除/修改 1–3 条，同一错误规则仍有多个副本留在 Top-3。
+- **学习覆盖有限**：每轮 72 个任务失败 16–29 个，但只处理前 10 个；10 轮共 ADD 18、REMOVE 16、EDIT 1，32 条错误经验中 22 条从未被针对。
+- **修复无法累积**：被拒候选不保留，v001–v010 都是 v000 的兄弟版本，下一轮重新从原始污染记忆开始。
+- **检索改动面过宽**：每个候选改变 20–62/120 个验证任务的 Top-3；在绝对退化 ≤1 的门槛下几乎不可能通过。
+- 统计上仅 Round 3（13:4, p≈0.049）和 Round 8（14:3, p≈0.013）的改善/退化差异在精确 McNemar 检验下显著。
+
+### 结论
+
+该实验表明：系统能够识别错误经验并产生**净收益为正**的局部修复（86/120 → 最高 97/120），但当前“绝对退化 ≤1 + 拒绝即丢弃”的版本策略使任何修复都无法保留或累积。因此，本轮结果主要反映门控与版本机制对修复任务的不适配，**尚不能据此判断 qwen3.8-chat 不具备自我纠错能力**。
+
+fixed-corrupt 对照组的 120 验证评估和最终 274 任务评估尚未执行，当前数字不构成完整的自进化 vs 固定错误 Memory 对照结论。
+
+完整记录：[32 条错误 Memory 纠错实验报告](docs/corrupt32_self_repair_results.md)。
+
+<!-- CORRUPT32_REPAIR_END -->

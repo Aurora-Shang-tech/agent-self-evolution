@@ -1,0 +1,79 @@
+import unittest
+from pathlib import Path
+
+from scripts.run_cluster_ablation import build_conditions
+from src.memory.updater import MemoryItem
+
+
+COOL = "To cool an object in ALFWorld, place it in the fridge."
+CLEAN = "To clean an object in ALFWorld, use the sinkbasin."
+
+
+def memory():
+    return [
+        MemoryItem(
+            "base_0000",
+            COOL,
+            "put a cool mug in shelf.",
+        ),
+        MemoryItem(
+            "base_0001",
+            COOL,
+            "put a cool pot in shelf.",
+        ),
+        MemoryItem(
+            "base_0002",
+            CLEAN,
+            "clean a fork.",
+        ),
+    ]
+
+
+class AblationConditionTests(unittest.TestCase):
+    def test_builds_baseline_and_removals(self):
+        conditions = build_conditions(memory())
+
+        self.assertEqual(conditions[0][0], "baseline")
+        self.assertEqual(
+            [item.id for item in conditions[0][1]],
+            ["base_0000", "base_0001", "base_0002"],
+        )
+        self.assertEqual(
+            [row[0] for row in conditions[1:]],
+            ["remove_c000", "remove_c001"],
+        )
+
+    def test_removal_removes_whole_cluster(self):
+        conditions = build_conditions(memory())
+        remove_cool = conditions[1][1]
+
+        self.assertEqual(
+            [item.id for item in remove_cool],
+            ["base_0002"],
+        )
+
+    def test_cluster_metadata_attached(self):
+        conditions = build_conditions(memory())
+
+        self.assertIsNone(conditions[0][2])
+        self.assertEqual(
+            conditions[1][2].cluster_id,
+            "c000",
+        )
+        self.assertEqual(
+            conditions[1][2].member_ids,
+            ("base_0000", "base_0001"),
+        )
+
+    def test_original_memory_not_mutated(self):
+        original = memory()
+        build_conditions(original)
+
+        self.assertEqual(
+            [item.id for item in original],
+            ["base_0000", "base_0001", "base_0002"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

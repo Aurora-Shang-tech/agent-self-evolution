@@ -15,7 +15,6 @@ from src.evolution.controller import (
 )
 from src.evolution.repair_gate import mcnemar_exact, repair_gate
 from src.evolution.repair_planner import (
-    RepairPlan,
     apply_repair_plan,
     plan_repairs,
 )
@@ -28,6 +27,11 @@ REPAIR_CODE_FILES = [
     "src/evolution/repair_gate.py",
     "src/evolution/repair_planner.py",
     "src/evolution/repair_controller.py",
+    "src/evolution/controller.py",
+    "src/evolution/review_consumer.py",
+    "src/data/manifest.py",
+    "src/envs/environment.py",
+    "src/llm/client.py",
     "scripts/plan_repair_experiment.py",
     "scripts/run_cluster_ablation.py",
     "scripts/run_repair_evolution.py",
@@ -201,9 +205,12 @@ class RepairController(EvolutionController):
         acceptance_status: str | None = None,
     ):
         if acceptance_status is None:
-            acceptance_status = (
-                "BASE" if version == "v000" else "REJECTED"
-            )
+            if version != "v000":
+                raise ValueError(
+                    "acceptance_status is required"
+                )
+
+            acceptance_status = "BASE"
 
         if acceptance_status not in ACCEPTANCE_STATUSES:
             raise ValueError(
@@ -274,12 +281,40 @@ class RepairController(EvolutionController):
         if not isinstance(records, list):
             raise ValueError("Invalid rejection log")
 
+        for row in records:
+            if not isinstance(row, dict):
+                raise ValueError(
+                    "Invalid rejection log row"
+                )
+
         return records
 
     def _append_rejection(self, record: dict) -> None:
         records = self._load_rejections()
         records.append(record)
         atomic_json(self._rejections_path(), records)
+
+    def _log_rejections(
+        self,
+        plan,
+        parent: str,
+        parent_hash: str,
+        reason: str,
+        result_hash: str,
+    ) -> None:
+        for operation in plan.operations:
+            if operation.cluster_id is None:
+                continue
+
+            self._append_rejection({
+                "round": plan.round_id,
+                "parent_version": parent,
+                "parent_memory_sha256": parent_hash,
+                "cluster_id": operation.cluster_id,
+                "operation": operation.operation,
+                "validation_result_sha256": result_hash,
+                "reason": reason,
+            })
 
     def _result_fingerprint(self, result: dict) -> str:
         payload = json.dumps(
@@ -516,17 +551,25 @@ class RepairController(EvolutionController):
                 candidate_memory,
                 "REJECTED",
             )
+            result = {
+                "status": "REJECTED",
+                "accept": False,
+                "reason": "same_validation_prompts",
+            }
             save_decision(
                 parent,
                 stable_parent,
                 candidate_id,
                 "REJECTED",
-                {
-                    "status": "REJECTED",
-                    "accept": False,
-                    "reason": "same_validation_prompts",
-                },
+                result,
                 0,
+            )
+            self._log_rejections(
+                plan,
+                parent,
+                parent_hash,
+                "same_validation_prompts",
+                self._result_fingerprint(result),
             )
             print(
                 f"[repair round {round_id}] "
@@ -559,24 +602,6 @@ class RepairController(EvolutionController):
         )
 
         if status == "REJECTED":
-            result_hash = self._result_fingerprint(
-                result
-            )
-
-            for operation in plan.operations:
-                if operation.cluster_id is None:
-                    continue
-
-                self._append_rejection({
-                    "round": round_id,
-                    "parent_version": parent,
-                    "parent_memory_sha256": parent_hash,
-                    "cluster_id": operation.cluster_id,
-                    "operation": operation.operation,
-                    "validation_result_sha256": result_hash,
-                    "reason": result["reason"],
-                })
-
             active = parent
             stable = stable_parent
         else:
@@ -595,6 +620,15 @@ class RepairController(EvolutionController):
             result,
             retrieval_changes,
         )
+
+        if status == "REJECTED":
+            self._log_rejections(
+                plan,
+                parent,
+                parent_hash,
+                result["reason"],
+                self._result_fingerprint(result),
+            )
 
         print(
             f"[repair round {round_id}] "
@@ -782,6 +816,30 @@ class RepairController(EvolutionController):
             raise ValueError(
                 "Rollback target is not a stable ancestor"
             )
+
+        pending = (
+            self.home
+            / "rounds"
+            / f"round_{state['completed_rounds'] + 1:02d}"
+            / "decision.json"
+        )
+
+        if pending.exists():
+            raise RuntimeError(
+                "A completed round decision is pending state recovery; "
+                "resume the run before rollback"
+            )
+
+        events = state.setdefault("rollback_events", [])
+
+        if not isinstance(events, list):
+            raise ValueError("Invalid rollback event history")
+
+        events.append({
+            "after_round": state["completed_rounds"],
+            "from": state["active_version"],
+            "to": version,
+        })
 
         state["active_version"] = version
         state["stable_version"] = version

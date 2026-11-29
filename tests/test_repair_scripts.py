@@ -2,6 +2,7 @@ import unittest
 from pathlib import Path
 
 from scripts.run_cluster_ablation import build_conditions
+from scripts.run_repair_evolution import build_parser
 from src.memory.updater import MemoryItem
 
 
@@ -73,6 +74,24 @@ class AblationConditionTests(unittest.TestCase):
             [item.id for item in original],
             ["base_0000", "base_0001", "base_0002"],
         )
+
+
+class RepairCliTests(unittest.TestCase):
+    def test_defaults(self):
+        args = build_parser().parse_args([
+            "--stage",
+            "run",
+        ])
+
+        self.assertEqual(
+            args.run_name,
+            "dynamic_corrupt32_repair",
+        )
+        self.assertEqual(
+            args.protocol_root,
+            "outputs/continual_repair_corrupt32_qwen38_chat",
+        )
+        self.assertIsNone(args.max_rounds)
 
 
 if __name__ == "__main__":

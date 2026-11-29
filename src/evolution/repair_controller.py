@@ -290,3 +290,507 @@ class RepairController(EvolutionController):
         return hashlib.sha256(
             payload.encode("utf-8")
         ).hexdigest()
+
+    def _events_for_failures(
+        self,
+        round_dir: Path,
+        failures: list[tuple[int, object, object]],
+    ) -> list[dict]:
+        events = []
+
+        for index, _, _ in failures:
+            path = (
+                round_dir
+                / "failures"
+                / f"episode_{index:03d}"
+                / "event.json"
+            )
+
+            if not path.is_file():
+                raise RuntimeError(
+                    f"Missing failure event: {path}"
+                )
+
+            event = load_json(path)
+            events.append({
+                "episode_index": index,
+                "candidate": event.get("candidate"),
+                "proposal": event.get("proposal"),
+            })
+
+        return events
+
+    def _learning_failure_count(
+        self,
+        round_dir: Path,
+        round_id: int,
+    ) -> int:
+        total = 0
+
+        for index in range(
+            len(self.learn_sets[round_id - 1])
+        ):
+            trace = Trajectory.load_json(
+                str(
+                    round_dir
+                    / "learning"
+                    / f"episode_{index:03d}.json"
+                )
+            )
+            total += int(not trace.success)
+
+        return total
+
+    def run_round(
+        self,
+        round_id: int,
+        parent: str,
+        stable_parent: str,
+    ) -> tuple[str, str]:
+        round_dir = (
+            self.home
+            / "rounds"
+            / f"round_{round_id:02d}"
+        )
+        decision_path = round_dir / "decision.json"
+
+        if decision_path.exists():
+            decision = load_json(decision_path)
+            return (
+                decision["active_after"],
+                decision["stable_after"],
+            )
+
+        parent_memory = self.load_version(parent)
+
+        failures = self.do_learning(
+            round_dir,
+            self.learn_sets[round_id - 1],
+            parent_memory,
+        )
+
+        evidence_memory = list(parent_memory)
+
+        for index, _, trace in failures:
+            evidence_memory = self.process_failure(
+                round_dir,
+                index,
+                trace,
+                evidence_memory,
+            )
+
+        failure_events = self._events_for_failures(
+            round_dir,
+            failures,
+        )
+
+        plan = plan_repairs(
+            parent_memory=parent_memory,
+            failed_episodes=[
+                (index, trace)
+                for index, _, trace in failures
+            ],
+            failure_events=failure_events,
+            top_k=self.top_k,
+            max_cluster_operations=self.max_cluster_operations,
+            max_plain_adds=self.max_plain_adds,
+            min_attributed_failures=(
+                self.min_attributed_failures
+            ),
+            round_id=round_id,
+            parent_version=parent,
+        )
+
+        parent_hash = memory_hash(parent_memory)
+        blocked = {
+            (
+                row.get("cluster_id"),
+                row.get("parent_memory_sha256"),
+            )
+            for row in self._load_rejections()
+        }
+        filtered = tuple(
+            operation
+            for operation in plan.operations
+            if not (
+                operation.cluster_id is not None
+                and (
+                    operation.cluster_id,
+                    parent_hash,
+                ) in blocked
+            )
+        )
+        plan = replace(plan, operations=filtered)
+
+        plan_record = {
+            "schema": "repair_plan_v1",
+            "round": round_id,
+            "parent": parent,
+            "parent_memory_sha256": parent_hash,
+            "attribution": [
+                list(row)
+                for row in plan.attribution
+            ],
+            "operations": [
+                asdict(operation)
+                for operation in plan.operations
+            ],
+        }
+
+        plan_path = (
+            self.home
+            / "repair_plans"
+            / f"round_{round_id:02d}.json"
+        )
+        write_immutable(plan_path, plan_record)
+
+        candidate_memory = apply_repair_plan(
+            parent_memory,
+            plan,
+        )
+        learning_failures = self._learning_failure_count(
+            round_dir,
+            round_id,
+        )
+
+        def save_decision(
+            active: str,
+            stable: str,
+            candidate: str | None,
+            status: str,
+            result: dict,
+            retrieval_changes: int,
+        ):
+            write_immutable(
+                decision_path,
+                {
+                    "schema": "repair_decision_v1",
+                    "round": round_id,
+                    "parent": parent,
+                    "candidate": candidate,
+                    "active_after": active,
+                    "stable_after": stable,
+                    "acceptance_status": status,
+                    "repair_plan": plan_record,
+                    "result": result,
+                    "retrieval_changes": retrieval_changes,
+                    "learning_failures": learning_failures,
+                    "failure_event_indices": [
+                        event["episode_index"]
+                        for event in failure_events
+                    ],
+                },
+            )
+
+        if memory_hash(candidate_memory) == parent_hash:
+            save_decision(
+                parent,
+                stable_parent,
+                None,
+                "NO_CHANGE",
+                {
+                    "status": "NO_CHANGE",
+                    "accept": False,
+                    "reason": "no_memory_change",
+                },
+                0,
+            )
+            print(
+                f"[repair round {round_id}] no_memory_change",
+                flush=True,
+            )
+            return parent, stable_parent
+
+        candidate_id = f"v{round_id:03d}"
+
+        retrieval_changes = self.retrieval_changes(
+            parent_memory,
+            candidate_memory,
+        )
+
+        if retrieval_changes == 0:
+            self.save_version(
+                candidate_id,
+                parent,
+                round_id,
+                candidate_memory,
+                "REJECTED",
+            )
+            save_decision(
+                parent,
+                stable_parent,
+                candidate_id,
+                "REJECTED",
+                {
+                    "status": "REJECTED",
+                    "accept": False,
+                    "reason": "same_validation_prompts",
+                },
+                0,
+            )
+            print(
+                f"[repair round {round_id}] "
+                "same_validation_prompts",
+                flush=True,
+            )
+            return parent, stable_parent
+
+        base_eval = self.eval_version(
+            parent,
+            parent_memory,
+        )
+        candidate_eval = self.eval_version(
+            candidate_id,
+            candidate_memory,
+        )
+        result = repair_gate(
+            base_eval,
+            candidate_eval,
+            **self.repair_policy,
+        )
+        status = result["status"]
+
+        self.save_version(
+            candidate_id,
+            parent,
+            round_id,
+            candidate_memory,
+            status,
+        )
+
+        if status == "REJECTED":
+            result_hash = self._result_fingerprint(
+                result
+            )
+
+            for operation in plan.operations:
+                if operation.cluster_id is None:
+                    continue
+
+                self._append_rejection({
+                    "round": round_id,
+                    "parent_version": parent,
+                    "parent_memory_sha256": parent_hash,
+                    "cluster_id": operation.cluster_id,
+                    "operation": operation.operation,
+                    "validation_result_sha256": result_hash,
+                    "reason": result["reason"],
+                })
+
+            active = parent
+            stable = stable_parent
+        else:
+            active = candidate_id
+            stable = (
+                candidate_id
+                if status == "ACCEPTED_STABLE"
+                else stable_parent
+            )
+
+        save_decision(
+            active,
+            stable,
+            candidate_id,
+            status,
+            result,
+            retrieval_changes,
+        )
+
+        print(
+            f"[repair round {round_id}] "
+            f"{status} {result['reason']} "
+            f"active={active} stable={stable}",
+            flush=True,
+        )
+
+        return active, stable
+
+    def _validation_rows(
+        self,
+        version: str,
+    ) -> list[dict] | None:
+        rows = []
+
+        for index, game in enumerate(
+            self.validation_games
+        ):
+            path = (
+                self.home
+                / "validation"
+                / version
+                / f"episode_{index:03d}.json"
+            )
+
+            if not path.is_file():
+                return None
+
+            trace = Trajectory.load_json(str(path))
+            rows.append({
+                "game_id": game.id,
+                "success": bool(trace.success),
+                "decision_steps": len(trace.steps),
+            })
+
+        return rows
+
+    def stable_meets_target(self, stable: str) -> bool:
+        base = self._validation_rows("v000")
+        candidate = self._validation_rows(stable)
+
+        if base is None or candidate is None:
+            return False
+
+        successes = sum(
+            row["success"] for row in candidate
+        )
+
+        if (
+            successes
+            < self.protocol["repair_target_successes"]
+        ):
+            return False
+
+        improved = sum(
+            not base_row["success"]
+            and cand_row["success"]
+            for base_row, cand_row in zip(
+                base, candidate
+            )
+        )
+        regressed = sum(
+            base_row["success"]
+            and not cand_row["success"]
+            for base_row, cand_row in zip(
+                base, candidate
+            )
+        )
+
+        return (
+            mcnemar_exact(improved, regressed)
+            < self.protocol["repair_target_alpha"]
+        )
+
+    def run(self, max_rounds=None):
+        state = self.initialize()
+
+        target = (
+            self.rounds
+            if max_rounds is None
+            else min(max_rounds, self.rounds)
+        )
+
+        for round_id in range(
+            state["completed_rounds"] + 1,
+            target + 1,
+        ):
+            active, stable = self.run_round(
+                round_id,
+                state["active_version"],
+                state["stable_version"],
+            )
+
+            state = {
+                **state,
+                "active_version": active,
+                "stable_version": stable,
+                "completed_rounds": round_id,
+            }
+
+            atomic_json(
+                self.home / "state.json",
+                state,
+            )
+
+            if (
+                stable != "v000"
+                and self.stable_meets_target(stable)
+            ):
+                print(
+                    "Repair target reached; stopping.",
+                    flush=True,
+                )
+                break
+
+        print(
+            f"Active version: {state['active_version']}; "
+            f"stable: {state['stable_version']}; "
+            f"completed rounds={state['completed_rounds']}"
+        )
+
+    def status(self):
+        state = self.initialize()
+
+        print(
+            json.dumps(
+                state,
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+
+        for path in sorted(
+            (self.home / "rounds").glob(
+                "round_*/decision.json"
+            )
+        ):
+            row = load_json(path)
+            result = row.get("result") or {}
+
+            print(
+                f"Round {row['round']}: "
+                f"{row.get('acceptance_status')} "
+                f"active={row.get('active_after')} "
+                f"stable={row.get('stable_after')} "
+                f"reason={result.get('reason')}"
+            )
+
+    def rollback(self, version: str):
+        state = self.initialize()
+        stable = state["stable_version"]
+
+        if (
+            version == stable
+            and state["active_version"] == stable
+        ):
+            print(
+                f"Version {version} is already stable"
+            )
+            return
+
+        ancestor = stable
+        visited = set()
+
+        while ancestor is not None:
+            if ancestor == version:
+                break
+
+            if ancestor in visited:
+                raise RuntimeError(
+                    "Version ancestry cycle"
+                )
+
+            visited.add(ancestor)
+
+            snapshot = load_json(
+                self.home
+                / "versions"
+                / f"{ancestor}.json"
+            )
+            ancestor = snapshot.get("parent")
+
+        if ancestor is None:
+            raise ValueError(
+                "Rollback target is not a stable ancestor"
+            )
+
+        state["active_version"] = version
+        state["stable_version"] = version
+
+        atomic_json(
+            self.home / "state.json",
+            state,
+        )
+
+        print(
+            f"Active version rolled back to {version}"
+        )

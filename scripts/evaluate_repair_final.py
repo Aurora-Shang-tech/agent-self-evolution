@@ -2,7 +2,6 @@
 
 import argparse
 import hashlib
-import json
 import os
 from pathlib import Path
 
@@ -32,10 +31,15 @@ SPLITS = ("valid_seen", "valid_unseen")
 
 CODE_PATHS = (
     "scripts/evaluate_repair_final.py",
+    "scripts/evaluation/evaluate_memory_evolution.py",
     "src/agents/react_agent.py",
     "src/core/protocol.py",
     "src/core/trajectory.py",
+    "src/data/manifest.py",
     "src/envs/environment.py",
+    "src/evolution/version_store.py",
+    "src/llm/client.py",
+    "src/memory/experience.py",
     "src/memory/store.py",
     "src/memory/state_tracker.py",
 )
@@ -64,30 +68,54 @@ def save_trajectory(path, trace):
     os.replace(temporary, path)
 
 
-def save_json(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(
-        json.dumps(
-            data, ensure_ascii=False, indent=2
-        ) + "\n",
-        encoding="utf-8",
-    )
-    os.replace(temporary, path)
+def verify_frozen_run(config, protocol, sha_fn):
+    if config.get("schema") != "continual_repair_v1":
+        raise RuntimeError(
+            "Repair run config schema mismatch"
+        )
+
+    if config.get("mode") != "dynamic":
+        raise RuntimeError(
+            "Repair run config mode mismatch"
+        )
+
+    if config.get("pilot") is not False:
+        raise RuntimeError(
+            "Repair run config pilot flag mismatch"
+        )
+
+    if config.get("protocol_sha256") != sha_fn(PROTOCOL_PATH):
+        raise RuntimeError("Repair protocol changed")
+
+    if (
+        config.get("initial_memory_sha256")
+        != protocol["initial_memory_sha256"]
+    ):
+        raise RuntimeError("Repair initial memory changed")
+
+    code_hashes = config.get("code_sha256")
+
+    if not isinstance(code_hashes, dict) or not code_hashes:
+        raise RuntimeError(
+            "Repair run config code hashes missing"
+        )
+
+    for path, expected in code_hashes.items():
+        if sha_fn(path) != expected:
+            raise RuntimeError(
+                f"Repair code changed: {path}"
+            )
 
 
 def context():
     protocol = read_json(PROTOCOL_PATH)
+
+    if protocol.get("schema") != "continual_repair_v1":
+        raise RuntimeError("Repair protocol changed")
+
     state = read_json(RUN / "state.json")
     config = read_json(RUN / "run_config.json")
-
-    if (
-        protocol.get("schema") != "continual_repair_v1"
-        or config.get("schema") != "continual_repair_v1"
-        or config.get("protocol_sha256")
-        != sha(PROTOCOL_PATH)
-    ):
-        raise RuntimeError("Repair protocol changed")
+    verify_frozen_run(config, protocol, sha)
 
     if os.getenv("OPENAI_MODEL") != protocol["model"]:
         raise RuntimeError("OPENAI_MODEL mismatch")
@@ -162,7 +190,7 @@ def evaluate_games(
                 "Final evaluation config changed"
             )
     elif execute:
-        save_json(config_path, config)
+        write_immutable(config_path, config)
 
     records = []
 
@@ -195,7 +223,7 @@ def evaluate_games(
     summary = build_summary(records, len(games))
 
     if execute:
-        save_json(folder / "summary.json", summary)
+        write_immutable(folder / "summary.json", summary)
 
     print(
         f"{version:12} {summary['completed']}/{summary['total']} "
@@ -221,6 +249,12 @@ def run():
     }
 
     validation_manifest = ROOT / "validation.json"
+
+    if sha(validation_manifest) != protocol["manifests"][
+        "validation.json"
+    ]:
+        raise RuntimeError("Validation manifest changed")
+
     validation_games = load_manifest(
         validation_manifest
     )
@@ -285,7 +319,7 @@ def run():
             results["final"][split][stable],
         )
 
-    save_json(
+    write_immutable(
         OUTPUT / "comparisons.json",
         comparisons,
     )

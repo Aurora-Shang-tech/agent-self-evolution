@@ -75,6 +75,33 @@ def collect_excluded():
     return excluded, source_hashes
 
 
+def current_task_ids(template):
+    ids = set()
+
+    for index in range(1, template["rounds"] + 1):
+        ids.update(
+            game.id
+            for game in load_manifest(
+                TEMPLATE / f"learning_round_{index:02d}.json"
+            )
+        )
+
+    for name in ("validation.json", "final_holdout.json"):
+        ids.update(
+            game.id
+            for game in load_manifest(TEMPLATE / name)
+        )
+
+    return ids
+
+
+def historical_overlap_count(dev_ids, all_excluded, current_ids):
+    return len(
+        set(dev_ids)
+        & (set(all_excluded) - set(current_ids))
+    )
+
+
 def select_dev(games, excluded, per_type_options=PER_TYPE_OPTIONS):
     available = {
         task_type: []
@@ -123,7 +150,7 @@ def select_dev(games, excluded, per_type_options=PER_TYPE_OPTIONS):
 
 
 def copy_assets(template):
-    ROOT.mkdir(parents=True, exist_ok=False)
+    ROOT.mkdir(parents=True, exist_ok=True)
 
     names = [
         f"learning_round_{index:02d}.json"
@@ -157,14 +184,15 @@ def create():
         )
 
     template = read_json(TEMPLATE / "protocol.json")
-    excluded, source_hashes = collect_excluded()
+    all_excluded, source_hashes = collect_excluded()
+    current_ids = current_task_ids(template)
 
     selected, per_type = select_dev(
         discover_games(
             default_data_root(),
             "train",
         ),
-        excluded,
+        current_ids,
     )
 
     copied = copy_assets(template)
@@ -211,6 +239,14 @@ def create():
         ),
         "validation_tasks": template["validation_tasks"],
         "repair_dev_tasks": len(selected),
+        "repair_dev_policy": "HISTORICAL_TRAIN_REUSE_ALLOWED",
+        "dev_historical_overlap_count": (
+            historical_overlap_count(
+                {game.id for game in selected},
+                all_excluded,
+                current_ids,
+            )
+        ),
         "max_failures_per_round": (
             template["max_failures_per_round"]
         ),
@@ -251,7 +287,9 @@ def create():
             TEMPLATE / "protocol.json"
         ),
         "source_exclusion_hashes": source_hashes,
-        "historical_excluded_ids": len(excluded),
+        "historical_excluded_ids": len(
+            all_excluded - current_ids
+        ),
     }
 
     save_immutable(PROTOCOL, protocol)
@@ -323,9 +361,11 @@ def audit():
     final = load_manifest(ROOT / "final_holdout.json")
     dev = load_manifest(ROOT / "repair_dev.json")
 
-    if len(validation) != 120 or len(dev) != protocol[
-        "repair_dev_tasks"
-    ]:
+    if (
+        len(validation) != 120
+        or len(final) != 274
+        or len(dev) != protocol["repair_dev_tasks"]
+    ):
         raise RuntimeError("Invalid manifest size")
 
     current_ids = {
@@ -348,12 +388,22 @@ def audit():
             "Repair-dev overlaps learning/validation/final"
         )
 
-    excluded, _ = collect_excluded()
-    historical = excluded - current_ids
+    if (
+        protocol.get("repair_dev_policy")
+        != "HISTORICAL_TRAIN_REUSE_ALLOWED"
+    ):
+        raise RuntimeError("Invalid repair-dev policy")
 
-    if historical & dev_ids:
+    all_excluded, _ = collect_excluded()
+    overlap = historical_overlap_count(
+        dev_ids,
+        all_excluded,
+        current_ids,
+    )
+
+    if overlap != protocol["dev_historical_overlap_count"]:
         raise RuntimeError(
-            "Repair-dev overlaps historical experiments"
+            "Repair-dev historical overlap changed"
         )
 
     print("========== REPAIR EXPERIMENT PROTOCOL ==========")
@@ -362,7 +412,12 @@ def audit():
     print("Validation:", len(validation))
     print("Repair-dev:", len(dev))
     print("Final holdout:", len(final))
-    print("Historical excluded IDs:", len(excluded))
+    print(
+        "Historical excluded IDs:",
+        len(all_excluded - current_ids),
+    )
+    print("Repair-dev policy:", protocol["repair_dev_policy"])
+    print("Repair-dev historical overlap:", overlap)
     print("Repair target:", protocol["repair_target_successes"], "/120")
     print("Protocol:", PROTOCOL)
     print("AUDIT PASS | LLM calls: 0")

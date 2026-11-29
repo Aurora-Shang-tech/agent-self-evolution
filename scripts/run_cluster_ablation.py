@@ -30,8 +30,14 @@ PROTOCOL_PATH = ROOT / "protocol.json"
 CODE_PATHS = (
     "scripts/run_cluster_ablation.py",
     "src/agents/react_agent.py",
+    "src/core/protocol.py",
+    "src/core/trajectory.py",
+    "src/data/manifest.py",
+    "src/envs/environment.py",
     "src/evolution/controller.py",
     "src/evolution/memory_clusters.py",
+    "src/llm/client.py",
+    "src/memory/state_tracker.py",
     "src/memory/store.py",
 )
 
@@ -57,12 +63,36 @@ def build_conditions(memory):
     return conditions
 
 
-def load_protocol():
-    protocol = read_json(PROTOCOL_PATH)
-
+def verify_frozen_inputs(protocol, sha_fn, manifest_loader):
     if protocol.get("schema") != "continual_repair_v1":
         raise RuntimeError("Invalid repair protocol")
 
+    if protocol.get("status") != "FROZEN":
+        raise RuntimeError("Repair protocol is not frozen")
+
+    if (
+        sha_fn(protocol["initial_memory"])
+        != protocol["initial_memory_sha256"]
+    ):
+        raise RuntimeError("Initial memory changed")
+
+    repair_dev = Path(protocol["repair_dev"])
+
+    if sha_fn(repair_dev) != protocol["repair_dev_sha256"]:
+        raise RuntimeError("Repair-dev manifest changed")
+
+    if (
+        len(manifest_loader(repair_dev))
+        != protocol["repair_dev_tasks"]
+    ):
+        raise RuntimeError(
+            "Repair-dev manifest size mismatch"
+        )
+
+
+def load_protocol():
+    protocol = read_json(PROTOCOL_PATH)
+    verify_frozen_inputs(protocol, sha, load_manifest)
     return protocol
 
 
@@ -171,12 +201,20 @@ def run_condition(
 
 
 def write_config(protocol, memory, output_root):
+    memory_sha = sha(protocol["initial_memory"])
+    repair_dev_sha = sha(protocol["repair_dev"])
+
+    if memory_sha != protocol["initial_memory_sha256"]:
+        raise RuntimeError("Initial memory changed")
+
+    if repair_dev_sha != protocol["repair_dev_sha256"]:
+        raise RuntimeError("Repair-dev manifest changed")
+
     config = {
         "schema": "repair_ablation_config_v1",
         "protocol_sha256": sha(PROTOCOL_PATH),
-        "memory_sha256": sha(
-            protocol["initial_memory"]
-        ),
+        "memory_sha256": memory_sha,
+        "repair_dev_sha256": repair_dev_sha,
         "memory_size": len(memory),
         "model": protocol["model"],
         "max_steps": protocol["max_steps"],
@@ -205,6 +243,11 @@ def report(output_root=ABLATION):
 
         if path.is_file():
             conditions.append(read_json(path))
+
+    if len(conditions) < 6:
+        raise RuntimeError(
+            "Incomplete ablation conditions"
+        )
 
     baseline_path = output_root / "baseline/summary.json"
 

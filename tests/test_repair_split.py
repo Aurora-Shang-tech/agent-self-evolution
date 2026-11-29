@@ -1,7 +1,10 @@
 import unittest
 from pathlib import Path
 
-from scripts.plan_repair_experiment import select_dev
+from scripts.plan_repair_experiment import (
+    historical_overlap_count,
+    select_dev,
+)
 from scripts.run_unified_pilot import TASK_TYPES
 from src.data.alfworld_data import GameExample
 
@@ -83,6 +86,51 @@ class RepairSplitTests(unittest.TestCase):
         ids = [game.id for game in selected]
 
         self.assertEqual(len(ids), len(set(ids)))
+
+
+class HistoricalOverlapTests(unittest.TestCase):
+    def test_counts_only_historical_ids(self):
+        dev_ids = {
+            "train:look_at_obj_in_light_00",
+            "train:pick_and_place_simple_00",
+        }
+        all_excluded = {
+            "train:look_at_obj_in_light_00",
+            "train:pick_and_place_simple_00",
+            "train:pick_cool_then_place_in_recep_00",
+        }
+        current_ids = {
+            "train:pick_cool_then_place_in_recep_00",
+        }
+
+        self.assertEqual(
+            historical_overlap_count(
+                dev_ids,
+                all_excluded,
+                current_ids,
+            ),
+            2,
+        )
+
+    def test_current_ids_are_not_historical(self):
+        self.assertEqual(
+            historical_overlap_count(
+                {"train:pick_heat_then_place_in_recep_00"},
+                {"train:pick_heat_then_place_in_recep_00"},
+                {"train:pick_heat_then_place_in_recep_00"},
+            ),
+            0,
+        )
+
+    def test_no_overlap(self):
+        self.assertEqual(
+            historical_overlap_count(
+                {"train:pick_two_obj_and_place_00"},
+                {"train:look_at_obj_in_light_00"},
+                set(),
+            ),
+            0,
+        )
 
 
 if __name__ == "__main__":

@@ -287,16 +287,17 @@ PROVISIONAL:
 |---|---:|---|---|
 | 学习任务 | 10 轮 × 72（沿用 corrupt32） | 失败反馈与修复 | 是 |
 | 验证集 | 120（20/类型，沿用） | 仅门控 | 否 |
-| repair-dev | 120（20/类型，新建冻结） | 仅离线簇消融诊断 | 否 |
+| repair-dev | 120（20/类型，新建冻结；允许复用历史 Train） | 仅离线簇消融诊断 | 否 |
 | 最终留出 | 274（valid_seen 140 + valid_unseen 134） | 达标后只评估一次 | 否 |
 
 repair-dev 选择规则：
 
 1. 从 ALFWorld Train 发现所有可解游戏。
-2. 排除：历史 audit 中的 ID、所有已有 protocol 中的 Train ID、corrupt32 的学习/验证/最终留出 ID、以及本仓库其他冻结实验使用的 ID。
+2. **只排除当前实验**（corrupt32）的学习、验证、最终留出 ID；不排除历史 Train 实验 ID。原因：严格排除历史 ID 后 `look_at_obj_in_light` 仅剩 6 个可用游戏（总数 308，历史实验占用 302），无法组成均衡 dev 集。repair-dev 只用于离线簇消融诊断，不参与学习、门控或最终结论；最终 120 验证与 274 留出仍保持干净。
 3. 按任务类型各取 20 个，使用固定 seed 打乱；总数不足 120 时降级为 60（10/类型），并在报告中注明统计功效下降。
-4. 冻结 `repair_dev.json`、`protocol.json`、每个游戏文件的 SHA256；审计时重新校验。
-5. repair-dev 只被 `run_cluster_ablation.py` 使用；`run_repair_evolution.py` 不读取它。
+4. 协议记录 `repair_dev_policy = "HISTORICAL_TRAIN_REUSE_ALLOWED"` 和 `dev_historical_overlap_count`（repair-dev 与历史 Train ID 的重叠数）；审计要求当前实验 ID 与 repair-dev 不相交，并重新计算重叠数。
+5. 冻结 `repair_dev.json`、`protocol.json`、每个游戏文件的 SHA256；审计时重新校验。
+6. repair-dev 只被 `run_cluster_ablation.py` 使用；`run_repair_evolution.py` 不读取它。
 
 ## 8. 实验协议
 
@@ -313,6 +314,8 @@ repair-dev 选择规则：
   "learning_tasks_per_round": 72,
   "validation_tasks": 120,
   "repair_dev_tasks": 120,
+  "repair_dev_policy": "HISTORICAL_TRAIN_REUSE_ALLOWED",
+  "dev_historical_overlap_count": 0,
   "max_failures_per_round": 10,
   "max_counterfactual_actions_per_failure": 3,
   "max_cluster_operations_per_round": 3,

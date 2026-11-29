@@ -1,8 +1,10 @@
 import unittest
 from pathlib import Path
 
+from scripts.evaluate_repair_final import select_split
 from scripts.run_cluster_ablation import build_conditions
 from scripts.run_repair_evolution import build_parser
+from src.data.alfworld_data import GameExample
 from src.memory.updater import MemoryItem
 
 
@@ -92,6 +94,40 @@ class RepairCliTests(unittest.TestCase):
             "outputs/continual_repair_corrupt32_qwen38_chat",
         )
         self.assertIsNone(args.max_rounds)
+
+
+class FinalEvalSelectionTests(unittest.TestCase):
+    def test_selects_requested_split(self):
+        games = [
+            GameExample(
+                id=f"valid_seen:{index}",
+                split="valid_seen",
+                game_file=Path(f"/tmp/seen_{index}"),
+                task_type="pick_and_place_simple",
+            )
+            for index in range(3)
+        ] + [
+            GameExample(
+                id=f"valid_unseen:{index}",
+                split="valid_unseen",
+                game_file=Path(f"/tmp/unseen_{index}"),
+                task_type="pick_and_place_simple",
+            )
+            for index in range(2)
+        ]
+
+        self.assertEqual(
+            len(select_split(games, "valid_seen")),
+            3,
+        )
+        self.assertEqual(
+            len(select_split(games, "valid_unseen")),
+            2,
+        )
+
+    def test_unknown_split_rejected(self):
+        with self.assertRaisesRegex(ValueError, "split"):
+            select_split([], "train")
 
 
 if __name__ == "__main__":

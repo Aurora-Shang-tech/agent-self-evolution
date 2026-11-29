@@ -4859,7 +4859,7 @@ export OPENAI_MODEL="qwen3.8-chat"
 
 不要将真实 key 写入仓库。
 
-- [ ] **Step 2: S1 整簇消融（约 840 episodes）**
+- [ ] **Step 2: S1 整簇消融（约 960 episodes）**
 
 先做 6 个 dev 任务的 smoke：
 
@@ -4867,14 +4867,14 @@ export OPENAI_MODEL="qwen3.8-chat"
 uv run python -m scripts.run_cluster_ablation --stage run --limit 6
 ```
 
-确认 7 个条件目录都生成后，运行完整 dev：
+确认 8 个条件目录（baseline + 7 个 `remove_cXXX`）都生成后，运行完整 dev：
 
 ```bash
 uv run python -m scripts.run_cluster_ablation --stage run
 uv run python -m scripts.run_cluster_ablation --stage report
 ```
 
-Expected: `outputs/continual_repair_corrupt32_qwen38_chat/ablation/report.json` 包含 baseline 和 6 个 `remove_cXXX` 条件。记录每个簇的 `improved`、`regressed` 和成功率变化；这是上界诊断，不反馈给控制器。
+Expected: `outputs/continual_repair_corrupt32_qwen38_chat/ablation/report.json` 包含 baseline 和 7 个 `remove_cXXX` 条件。记录每个簇的 `improved`、`regressed` 和成功率变化；这是上界诊断，不反馈给控制器。
 
 - [ ] **Step 3: S2 第一轮 pilot**
 

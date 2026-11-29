@@ -36,9 +36,11 @@ CODE_PATHS = (
     "src/envs/environment.py",
     "src/evolution/controller.py",
     "src/evolution/memory_clusters.py",
+    "src/evolution/review_consumer.py",
     "src/llm/client.py",
     "src/memory/state_tracker.py",
     "src/memory/store.py",
+    "src/memory/updater.py",
 )
 
 
@@ -203,6 +205,7 @@ def run_condition(
 def write_config(protocol, memory, output_root):
     memory_sha = sha(protocol["initial_memory"])
     repair_dev_sha = sha(protocol["repair_dev"])
+    conditions = build_conditions(memory)
 
     if memory_sha != protocol["initial_memory_sha256"]:
         raise RuntimeError("Initial memory changed")
@@ -216,6 +219,8 @@ def write_config(protocol, memory, output_root):
         "memory_sha256": memory_sha,
         "repair_dev_sha256": repair_dev_sha,
         "memory_size": len(memory),
+        "condition_count": len(conditions),
+        "removal_count": len(conditions) - 1,
         "model": protocol["model"],
         "max_steps": protocol["max_steps"],
         "top_k": protocol["top_k"],
@@ -244,9 +249,13 @@ def report(output_root=ABLATION):
         if path.is_file():
             conditions.append(read_json(path))
 
-    if len(conditions) < 6:
+    config = read_json(output_root / "config.json")
+    expected = config["removal_count"]
+
+    if len(conditions) != expected:
         raise RuntimeError(
-            "Incomplete ablation conditions"
+            "Incomplete ablation conditions: "
+            f"{len(conditions)}/{expected}"
         )
 
     baseline_path = output_root / "baseline/summary.json"

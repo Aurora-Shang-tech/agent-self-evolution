@@ -315,7 +315,7 @@ repair-dev 选择规则：
   "validation_tasks": 120,
   "repair_dev_tasks": 120,
   "repair_dev_policy": "HISTORICAL_TRAIN_REUSE_ALLOWED",
-  "dev_historical_overlap_count": 0,
+  "dev_historical_overlap_count": 69,
   "max_failures_per_round": 10,
   "max_counterfactual_actions_per_failure": 3,
   "max_cluster_operations_per_round": 3,
@@ -343,7 +343,7 @@ repair-dev 选择规则：
 | 阶段 | 时间 | 内容 | LLM 成本 |
 |---|---|---|---:|
 | S0 | 0.5 天 | 实现组件、单元测试、冻结 repair-dev/protocol | 0 |
-| S1 | 1 天 | 整簇消融：baseline + 6 簇 × 120 dev | ~840 episodes |
+| S1 | 1 天 | 整簇消融：baseline + 7 簇 × 120 dev（8 条件 × 120） | ~960 episodes |
 | S2 | 3–5 天 | 10 轮累积修复；达标可提前停止 | ~720 学习 + 最多 1200 验证 |
 | S3 | 1–2 天 | fixed-corrupt 120 对照 + 274 最终留出 | ~548 episodes |
 | S4 | 1 天 | 报告、README、简历更新 | 0 |
@@ -353,7 +353,7 @@ repair-dev 选择规则：
 `run_cluster_ablation.py`：
 
 - 输入：冻结的 repair-dev manifest、初始 corrupt32 memory。
-- 运行 7 个条件：baseline（v000）+ 6 个簇各自整簇删除。
+- 运行 8 个条件：baseline（v000）+ 7 个簇各自整簇删除。注意：6 条错误规则因措辞差异可能聚成 7 个簇（例如 heat 任务下的两条不同错误 lesson 各自成簇），因此条件数按实际聚类结果动态确定。
 - 每个条件 120 个 dev 任务，缓存轨迹。
 - 输出 `ablation/summary.json`：每个条件的成功数、平均步数、与 baseline 的配对改善/退化、Top-3 变化数。
 - 该结果只用于诊断毒性排序和给出“规则级删除可恢复多少”的上界，**不反馈给 RepairController**。

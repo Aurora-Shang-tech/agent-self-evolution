@@ -209,20 +209,65 @@ class AblationInputValidationTests(unittest.TestCase):
 
 
 class AblationReportTests(unittest.TestCase):
-    def test_incomplete_conditions_rejected(self):
+    @staticmethod
+    def write_condition(root, index):
+        summary = {
+            "condition": f"remove_c{index:03d}",
+            "successes": 0,
+            "average_decision_steps": 3.0,
+            "cluster": {
+                "cluster_id": f"c{index:03d}",
+                "member_ids": [],
+                "task_types": [],
+            },
+            "episodes": [{
+                "game_id": "dev:0",
+                "success": False,
+                "decision_steps": 3,
+            }],
+        }
+        write_immutable(
+            root / f"remove_c{index:03d}" / "summary.json",
+            summary,
+        )
+
+    def test_requires_all_configured_conditions(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            folder = root / "remove_c000"
-            folder.mkdir()
-            (folder / "summary.json").write_text(
-                "{}", encoding="utf-8"
+            write_immutable(
+                root / "config.json",
+                {"removal_count": 7},
             )
+            write_immutable(
+                root / "baseline" / "summary.json",
+                {
+                    "condition": "baseline",
+                    "successes": 1,
+                    "average_decision_steps": 2.0,
+                    "episodes": [{
+                        "game_id": "dev:0",
+                        "success": True,
+                        "decision_steps": 2,
+                    }],
+                },
+            )
+
+            for index in range(6):
+                self.write_condition(root, index)
 
             with self.assertRaisesRegex(
                 RuntimeError,
-                "Incomplete ablation conditions",
+                "Incomplete ablation conditions: 6/7",
             ):
                 report(root)
+
+            self.write_condition(root, 6)
+            output = report(root)
+
+            self.assertEqual(len(output["conditions"]), 7)
+            self.assertTrue(
+                (root / "report.json").is_file()
+            )
 
 
 def frozen_run_config():
@@ -245,7 +290,10 @@ def frozen_run_hashes():
 
 class FinalEvalFrozenRunTests(unittest.TestCase):
     def protocol(self):
-        return {"initial_memory_sha256": "memory-hash"}
+        return {
+            "status": "FROZEN",
+            "initial_memory_sha256": "memory-hash",
+        }
 
     def test_accepts_matching_run(self):
         hashes = frozen_run_hashes()
@@ -309,6 +357,8 @@ class FinalEvalFrozenRunTests(unittest.TestCase):
 
     def test_rejects_changed_initial_memory(self):
         hashes = frozen_run_hashes()
+        protocol = self.protocol()
+        protocol["initial_memory_sha256"] = "other"
 
         with self.assertRaisesRegex(
             RuntimeError,
@@ -316,7 +366,22 @@ class FinalEvalFrozenRunTests(unittest.TestCase):
         ):
             verify_frozen_run(
                 frozen_run_config(),
-                {"initial_memory_sha256": "other"},
+                protocol,
+                lambda path: hashes[str(path)],
+            )
+
+    def test_rejects_unfrozen_protocol(self):
+        hashes = frozen_run_hashes()
+        protocol = self.protocol()
+        protocol["status"] = "DRAFT"
+
+        with self.assertRaisesRegex(
+            RuntimeError,
+            "not frozen",
+        ):
+            verify_frozen_run(
+                frozen_run_config(),
+                protocol,
                 lambda path: hashes[str(path)],
             )
 

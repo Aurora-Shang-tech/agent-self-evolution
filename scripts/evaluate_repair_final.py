@@ -37,11 +37,13 @@ CODE_PATHS = (
     "src/core/trajectory.py",
     "src/data/manifest.py",
     "src/envs/environment.py",
+    "src/evolution/review_consumer.py",
     "src/evolution/version_store.py",
     "src/llm/client.py",
     "src/memory/experience.py",
     "src/memory/store.py",
     "src/memory/state_tracker.py",
+    "src/memory/updater.py",
 )
 
 
@@ -73,6 +75,9 @@ def verify_frozen_run(config, protocol, sha_fn):
         raise RuntimeError(
             "Repair run config schema mismatch"
         )
+
+    if protocol.get("status") != "FROZEN":
+        raise RuntimeError("Repair protocol is not frozen")
 
     if config.get("mode") != "dynamic":
         raise RuntimeError(

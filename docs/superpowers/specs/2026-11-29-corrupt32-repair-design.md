@@ -129,7 +129,7 @@ def apply_cluster_replacement(
 ```
 
 - REMOVE：删除簇内全部成员。
-- REPLACE：删除全部成员，插入一条新 `MemoryItem`，ID 为 `repair_{event_id}_{cluster_id}`；若新 lesson 与现有非簇成员重复则拒绝。
+- REPLACE：删除全部成员，插入一条新 `MemoryItem`，ID 为 `evo_repair_{event_id}_{cluster_id}`；若新 lesson 与现有非簇成员重复则拒绝。`evo_` 前缀使运行时 `ExperienceStore` 把修复经验当作新经验，按任务类型优先进入 Top-K。
 - 操作后重新计算 `memory_hash`，任何 ID 重复或 lesson 重复都抛错。
 - 操作是纯函数；写入由 controller 负责。
 
@@ -151,8 +151,8 @@ def apply_cluster_replacement(
 ```python
 @dataclass(frozen=True)
 class ClusterOperation:
-    cluster_id: str
-    operation: str                 # REMOVE_CLUSTER / REPLACE_CLUSTER
+    cluster_id: str | None         # ADD 操作没有簇
+    operation: str                 # REMOVE_CLUSTER / REPLACE_CLUSTER / ADD
     member_ids: tuple[str, ...]
     new_lesson: str | None
     source_task: str | None
@@ -182,7 +182,7 @@ def plan_repairs(
 1. 先聚类，再统计失败归因。
 2. 遍历 `failure_events`（来自现有 `process_failure` 的 `candidate`/`proposal`）：
    - `REMOVE`/`EDIT` 的 `target_id` 命中某簇 → 升级为该簇的 `REPLACE_CLUSTER`（若有可用新 lesson）或 `REMOVE_CLUSTER`。
-   - `ADD` 的新 lesson 与某簇的 normalized text/任务类型高度相似 → 升级为 `REPLACE_CLUSTER`；否则保留为普通 ADD。
+   - `ADD` 的新 lesson 与某簇的 normalized text/任务类型高度相似 → 升级为 `REPLACE_CLUSTER`；否则保留为普通 `ADD`（不计入每轮最多 3 个簇级操作，但每轮最多 3 条）。
 3. 对 `failure_count >= min_attributed_failures` 且没有任何事件提案的簇，生成 `REMOVE_CLUSTER` 假设；该假设必须经过门控，不直接上线。
 4. 同一簇每轮最多一个操作；操作按 `failure_count` 降序、再按 `cluster_id` 升序排序，取前 `max_cluster_operations` 个。
 5. 若同一簇有多个 REPLACE 候选，选择证据更强的：
@@ -316,7 +316,10 @@ repair-dev 选择规则：
   "max_failures_per_round": 10,
   "max_counterfactual_actions_per_failure": 3,
   "max_cluster_operations_per_round": 3,
+  "max_plain_adds_per_round": 3,
   "min_attributed_failures": 3,
+  "repair_target_successes": 105,
+  "repair_target_alpha": 0.05,
   "repair_policy": {
     "stable_min_net_gain": 5,
     "stable_alpha": 0.05,
@@ -366,7 +369,7 @@ repair-dev 选择规则：
   6. 评估父版本（缓存）与候选版本（120 任务）。
   7. RepairGate 判定；ACCEPT 推进 active/stable，REJECT 记录。
 - 停止条件（任一满足）：
-  1. `stable_version` 的 120 验证成功数 ≥105，且相对 v000（86/120）的配对 McNemar p<0.05；
+  1. `stable_version` 的 120 验证成功数 ≥ `repair_target_successes`（105），且相对 v000（86/120）的配对 McNemar p < `repair_target_alpha`（0.05）；
   2. 跑满 10 轮。
 - 每轮写 `decision.json`，包含 `repair_plan`、门控指标、版本状态、证据哈希。
 

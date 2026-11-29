@@ -302,6 +302,20 @@ class RepairPlanningTests(unittest.TestCase):
 
         self.assertEqual(plan.operations, ())
 
+    def test_add_exact_duplicate_other_task_type_is_skipped(self):
+        plan = make_plan([
+            add_event(0, CLEAN, "put a cool mug in shelf."),
+        ])
+
+        self.assertEqual(plan.operations, ())
+
+        updated = apply_repair_plan(memory(), plan)
+
+        self.assertEqual(
+            [item.id for item in updated],
+            [item.id for item in memory()],
+        )
+
     def test_empty_normalized_edit_downgraded_to_remove(self):
         plan = make_plan([
             edit_event(0, "base_0000", "使用冰箱"),

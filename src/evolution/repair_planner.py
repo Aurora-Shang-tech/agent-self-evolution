@@ -541,8 +541,15 @@ def plan_repairs(
                     cluster_operations[cluster.cluster_id] = candidate
             else:
                 key = normalize_lesson(lesson)
+                existing = {
+                    normalize_lesson(item.lesson)
+                    for item in parent_memory
+                }
 
-                if key and key not in plain_adds:
+                if not key or key in existing:
+                    continue
+
+                if key not in plain_adds:
                     plain_adds[key] = ClusterOperation(
                         cluster_id=None,
                         operation="ADD",

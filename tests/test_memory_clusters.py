@@ -1,6 +1,9 @@
 import unittest
 
 from src.evolution.memory_clusters import (
+    apply_cluster_removal,
+    apply_cluster_replacement,
+    cluster_fingerprint,
     cluster_memories,
     normalize_lesson,
 )
@@ -91,6 +94,81 @@ class MemoryClusterTests(unittest.TestCase):
                 item("a", COOL_A, "put a cool mug in shelf."),
                 item("a", COOL_A, "put a cool pot in shelf."),
             ])
+
+    def test_remove_cluster(self):
+        memory = [
+            item("a", COOL_A, "put a cool mug in shelf."),
+            item("b", COOL_A, "put a cool pot in shelf."),
+            item("c", CLEAN, "clean some fork and put it in drawer."),
+        ]
+        cluster = cluster_memories(memory)[0]
+
+        updated = apply_cluster_removal(memory, cluster)
+
+        self.assertEqual([x.id for x in updated], ["c"])
+
+    def test_replace_cluster(self):
+        memory = [
+            item("a", COOL_A, "put a cool mug in shelf."),
+            item("b", COOL_A, "put a cool pot in shelf."),
+        ]
+        cluster = cluster_memories(memory)[0]
+
+        updated = apply_cluster_replacement(
+            memory,
+            cluster,
+            new_lesson="To cool an object in ALFWorld, use the fridge.",
+            source_task="put a cool mug in shelf.",
+            event_id="e000",
+        )
+
+        self.assertEqual(len(updated), 1)
+        self.assertEqual(
+            updated[0].id,
+            "evo_repair_e000_c000",
+        )
+        self.assertEqual(
+            updated[0].lesson,
+            "To cool an object in ALFWorld, use the fridge.",
+        )
+
+    def test_replace_duplicate_lesson_rejected(self):
+        memory = [
+            item("a", COOL_A, "put a cool mug in shelf."),
+            item("c", CLEAN, "clean some fork and put it in drawer."),
+        ]
+        cluster = cluster_memories(memory)[0]
+
+        with self.assertRaisesRegex(ValueError, "duplicates existing"):
+            apply_cluster_replacement(
+                memory,
+                cluster,
+                new_lesson=CLEAN,
+                source_task="put a cool mug in shelf.",
+                event_id="e000",
+            )
+
+    def test_missing_member_rejected(self):
+        memory = [
+            item("a", COOL_A, "put a cool mug in shelf."),
+        ]
+        cluster = cluster_memories(memory)[0]
+
+        with self.assertRaisesRegex(ValueError, "members missing"):
+            apply_cluster_removal([], cluster)
+
+    def test_fingerprint_is_stable(self):
+        memory = [
+            item("a", COOL_A, "put a cool mug in shelf."),
+            item("b", COOL_A, "put a cool pot in shelf."),
+        ]
+        cluster = cluster_memories(memory)[0]
+
+        self.assertEqual(
+            cluster_fingerprint(cluster),
+            cluster_fingerprint(cluster),
+        )
+        self.assertEqual(len(cluster_fingerprint(cluster)), 64)
 
 
 if __name__ == "__main__":
